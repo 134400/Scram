@@ -1,35 +1,20 @@
 # SCRAM – real-life hide & seek
 
-Live GPS hide and seek for phones. Host a game, share the 6-character code, runners hide, hunters seek, the zone shrinks.
-Static site (GitHub Pages) + a free Firebase Realtime Database for multiplayer.
+Live GPS hide and seek for phones.
 
-## 1. Create the database (2 minutes, free)
-1. Go to https://console.firebase.google.com and click **Add project** (any name, skip Analytics).
-2. **Build → Realtime Database → Create database** (pick a region, start in **test mode**).
-3. Open the **Rules** tab, paste the contents of `database.rules.json`, and **Publish**.
-4. Copy the database URL shown at the top of the **Data** tab. It looks like
-   `https://your-project-default-rtdb.firebaseio.com`
+## Multiplayer
+`index.html` is set to use your Firebase Realtime Database:
 
-## 2. Put the URL in the game
-Open `index.html` and set:
+    const FIREBASE_DB_URL="https://scram-d0287-default-rtdb.firebaseio.com";
 
-    const FIREBASE_DB_URL="https://your-project-default-rtdb.firebaseio.com";
+- Make sure the **Rules** tab in Firebase says (then **Publish**): see `database.rules.json`.
+- If your database is in another region, the exact URL is shown on the **Data** tab. It may end in `firebasedatabase.app`. Copy it into the line above.
+- Leave the URL empty ("") to use phone-to-phone mode instead (no database needed).
 
-(You can also test without editing by opening `https://YOU.github.io/REPO/?db=https://your-project-default-rtdb.firebaseio.com`.)
-
-## 3. Put it on GitHub Pages
-1. Create a new GitHub repo and upload `index.html`, `README.md`, `database.rules.json`.
-2. **Settings → Pages → Build and deployment → Deploy from a branch → main / (root) → Save.**
-3. After about a minute your game is live at `https://YOUR-USER.github.io/YOUR-REPO/`.
-
-Send that link to your friends. GitHub Pages uses HTTPS, which phones need for GPS.
+## Put it on GitHub Pages
+1. Create a new **public** repo, upload `index.html` and `README.md`.
+2. **Settings → Pages → Deploy from a branch → main → / (root) → Save.**
+3. Your game will be at `https://YOUR-USER.github.io/YOUR-REPO/`.
 
 ## Playing
-- Everyone opens the link, allows location, keeps the screen on.
-- One person taps **Host a game**, shares the code, picks hunters in the lobby, taps **Start game**.
-- Runners tap **I got tagged** when a hunter tags them in person (honour system).
-
-## Notes
-- The test-mode rules let anyone with the URL read and write the database. That's fine for a party game, but don't store anything private, and consider tightening rules later.
-- No GPS (indoors / desktop)? Use the arrow buttons in the lobby to simulate movement.
-- Data is stored under `/d` in your database. Delete it any time from the Firebase console.
+Everyone opens the link, allows location and keeps the screen on. One person taps **Host a game** and shares the 6-letter code. Others tap **Join with a code**. Runners tap **I got tagged** when tagged in person.

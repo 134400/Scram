@@ -92,27 +92,80 @@ canvas{width:100%;aspect-ratio:.9;border-radius:22px;display:block}
 </head>
 <body>
 <div id="app"></div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 (async()=>{
 const $=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==="on")for(const[n,f]of Object.entries(v))e.addEventListener(n,f);else if(x==="cls")e.className=v;else e[x]=v}k.flat().forEach(c=>c!=null&&c!==false&&e.append(c));return e};
 const app=document.getElementById("app");
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
-/* ====== SET THIS: your Firebase Realtime Database URL (see README) ====== */
-const FIREBASE_DB_URL="";
-/* ======================================================================== */
+function makeP2P(){
+ const store=new Map(),subs=new Set();let net=null,epoch=0,migrating=false;const api={me:"",onDrop:()=>{},onMigrate:()=>{}};
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ const snap=(p,v)=>({id:p.split("/").pop(),exists:v!=null,data:()=>v});
+ const notify=()=>subs.forEach(f=>f());
+ const apply=(op,p,d)=>{if(op==="set")store.set(p,d);else if(op==="update")store.set(p,{...(store.get(p)||{}),...d});else store.delete(p);notify()};
+ const listen=(get,cb)=>{let last;const f=()=>{const v=get(),s=JSON.stringify(v);if(s!==last){last=s;cb(v)}};subs.add(f);setTimeout(f,0);return()=>subs.delete(f)};
+ const kids=p=>{const pre=p+"/",o=[];store.forEach((v,k)=>{if(k.startsWith(pre)&&!k.slice(pre.length).includes("/"))o.push([k,v])});return o};
+ const isNet=p=>p.startsWith("games/"),codeOf=p=>p.split("/")[1].toLowerCase(),PFX="scramhs-",hid=(c,g)=>PFX+c+"-"+g;
+ const becomeHost=(code,gen)=>new Promise((res,rej)=>{const peer=new Peer(hid(code,gen));let done=false;
+  peer.on("open",()=>{done=true;const conns=new Set();net={role:"host",peer,conns,gen,code};
+   peer.on("connection",c=>{c.on("open",()=>{conns.add(c);c.send({t:"sync",s:[...store]})});c.on("data",m=>{if(m&&m.t==="op"&&isNet(m.p)){apply(m.op,m.p,m.d);conns.forEach(x=>x.open&&x.send(m))}});c.on("close",()=>conns.delete(c))});
+   peer.on("disconnected",()=>{try{peer.reconnect()}catch{}});res()});
+  peer.on("error",e=>{if(!done){try{peer.destroy()}catch{}const er=new Error(e.type==="unavailable-id"?"Code already in use, try again":"Network error: "+e.type);er.unavail=e.type==="unavailable-id";rej(er)}})});
+ const dial=(code,gen,ms)=>new Promise(res=>{const peer=new Peer();let fin=false,tm;
+  const end=ok=>{if(fin)return;fin=true;clearTimeout(tm);if(!ok){try{peer.destroy()}catch{}}res(ok)};
+  tm=setTimeout(()=>end(false),ms);
+  peer.on("error",()=>end(false));
+  peer.on("open",()=>{const conn=peer.connect(hid(code,gen),{reliable:true});
+   conn.on("data",m=>{if(!m)return;if(m.t==="sync"){if(fin)return;store.clear();m.s.forEach(([k,v])=>store.set(k,v));net={role:"client",peer,conn,gen,code};notify();end(true)}else if(m.t==="op")apply(m.op,m.p,m.d)});
+   conn.on("close",()=>{if(net&&net.conn===conn)lost()})})});
+ const becomeClient=async code=>{for(let g=0;g<5;g++)if(await dial(code,g,8000))return};
+ const lost=async()=>{
+  if(migrating||!net)return;const my=epoch,old=net,code=old.code,g=old.gen;migrating=true;
+  try{
+   if(await dial(code,g,4000))return;
+   if(my!==epoch)return;
+   const hostId=(store.get("games/"+code.toUpperCase())||store.get("games/"+code)||{}).hostId;
+   const ranks=[...store.keys()].filter(k=>k.toLowerCase().startsWith("games/"+code+"/players/")&&k.split("/").length===4).map(k=>k.split("/")[3]).filter(i=>i!==hostId).sort();
+   const rank=ranks.indexOf(api.me),gk=[...store.keys()].find(k=>k.toLowerCase()==="games/"+code);
+   for(let k=0;k<4;k++){
+    if(my!==epoch)return;
+    const gen=g+1+k,pat=k===0?(rank<0?6000:rank*3000):2500,end=Date.now()+pat;
+    while(Date.now()<end){if(await dial(code,gen,2500))return;if(my!==epoch)return;await sleep(500)}
+    if(rank>=0){try{await becomeHost(code,gen);apply("update",gk,{hostId:api.me});api.onMigrate();return}catch(e){if(await dial(code,gen,6000))return}}
+   }
+   net={role:"dead",gen:g,code};api.onDrop();
+  }finally{migrating=false}};
+ const send=(op,p,d)=>{if(!net||!isNet(p))return;const m={t:"op",op,p,d};if(net.role==="host")net.conns.forEach(c=>c.open&&c.send(m));else if(net.role==="client"&&net.conn.open)net.conn.send(m)};
+ const write=async(op,p,d)=>{if(isNet(p)&&!net){if(op==="set"&&p.split("/").length===2)await becomeHost(codeOf(p),0);else await becomeClient(codeOf(p))}apply(op,p,d);send(op,p,d)};
+ api.doc=p=>({get:async()=>{if(isNet(p)&&!net)await becomeClient(codeOf(p));return snap(p,store.get(p))},set:d=>write("set",p,d),update:d=>write("update",p,d),delete:()=>write("delete",p),onSnapshot:cb=>listen(()=>store.get(p)??null,v=>cb(snap(p,v)))});
+ api.collection=p=>({onSnapshot:cb=>listen(()=>kids(p),a=>cb({docs:a.map(([k,v])=>snap(k,v))}))});
+ api.revive=async()=>{
+  if(!net||migrating)return;const{code,gen}=net;
+  if(net.role==="host"){const op=net.peer;if(op.disconnected&&!op.destroyed){try{op.reconnect()}catch{}}
+   for(let g=gen+1;g<gen+4;g++)if(await dial(code,g,2500)){try{op.destroy()}catch{}return}}
+  else if(net.role==="dead"){for(let g=0;g<6;g++)if(await dial(code,g,4000))return}
+  else if(net.role==="client"&&!net.conn.open)lost()};
+ api.reset=()=>{epoch++;migrating=false;if(net&&net.peer){try{net.peer.destroy()}catch{}}net=null;store.clear()};
+ return api;
+}
+/* Firebase Realtime Database (shared server). Leave FIREBASE_DB_URL empty to use phone-to-phone mode instead. */
+const FIREBASE_DB_URL="https://scram-d0287-default-rtdb.firebaseio.com";
 function makeDb(url){
  const B=url.replace(/\/$/,""),k=p=>p.split("/").join("~"),pollers=new Set();
- const req=async(m,path,body,q="")=>{const r=await fetch(B+"/d/"+path+".json"+q,{method:m,body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw new Error("db "+r.status);return r.json()};
+ const req=async(m,path,body,q="")=>{const r=await fetch(B+"/d/"+path+".json"+q,{method:m,body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw new Error("Database error "+r.status+(r.status===401||r.status===403?" (check the Rules tab)":""));return r.json()};
  const bump=()=>pollers.forEach(f=>f());
  const sub=(get,cb)=>{let last,busy=false,dead=false;const run=async()=>{if(busy||dead)return;busy=true;try{const v=await get(),s=JSON.stringify(v);if(s!==last){last=s;cb(v)}}catch{}busy=false};run();const i=setInterval(run,1500);pollers.add(run);return()=>{dead=true;clearInterval(i);pollers.delete(run)}};
  const snap=(id,v)=>({id,exists:v!=null,data:()=>v});
- return{doc:p=>({get:async()=>snap(p.split("/").pop(),await req("GET",k(p))),set:async d=>{await req("PUT",k(p),d);bump()},update:async d=>{await req("PATCH",k(p),d);bump()},delete:async()=>{await req("DELETE",k(p));bump()},onSnapshot:cb=>sub(()=>req("GET",k(p)),v=>cb(snap(p.split("/").pop(),v)))}),
+ return{me:"",onDrop(){},onMigrate(){},reset(){},revive(){},
+ doc:p=>({get:async()=>snap(p.split("/").pop(),await req("GET",k(p))),set:async d=>{await req("PUT",k(p),d);bump()},update:async d=>{await req("PATCH",k(p),d);bump()},delete:async()=>{await req("DELETE",k(p));bump()},onSnapshot:cb=>sub(()=>req("GET",k(p)),v=>cb(snap(p.split("/").pop(),v)))}),
  collection:p=>({onSnapshot:cb=>{const pre=k(p)+"~";return sub(async()=>(await req("GET","",undefined,"?orderBy="+encodeURIComponent('"$key"')+"&startAt="+encodeURIComponent('"'+pre+'"')+"&endAt="+encodeURIComponent('"'+pre+'\uf8ff"')))||{},o=>cb({docs:Object.keys(o).filter(x=>!x.slice(pre.length).includes("~")).map(x=>snap(x.slice(pre.length),o[x]))}))}})};
 }
 const DBURL=new URLSearchParams(location.search).get("db")||FIREBASE_DB_URL;
-let db=DBURL?makeDb(DBURL):null,user=null;
+let db=DBURL?makeDb(DBURL):(window.Peer?makeP2P():null),user=null;
+if(db){db.onDrop=()=>setTimeout(()=>toast("Lost connection to the game."),0);db.onMigrate=()=>setTimeout(()=>toast("Host's phone dropped. You're now the host."),0)}
 let myId=null;try{myId=await user?.id()}catch{}
-myId=myId||LS.get("id")||("p"+Math.random().toString(36).slice(2,9));LS.set("id",myId);
+myId=myId||LS.get("id")||("p"+Math.random().toString(36).slice(2,9));LS.set("id",myId);if(db)db.me=myId;
 let myName=LS.get("name","");
 let st=LS.get("stats",{rounds:0,won:0,never:0,best:0,far:0,top:0,hRounds:0,hWon:0,rRounds:0,rWon:0,pts:0,last:null,lb:false});
 const CH="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -126,6 +179,8 @@ const IC={map:"M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z",ranks:"M7 4h10v5a5 5 0 01-10 0
 const ic=n=>{const s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.setAttribute("viewBox","0 0 24 24");const p=document.createElementNS("http://www.w3.org/2000/svg","path");p.setAttribute("d",IC[n]);if(n==="pass"){p.setAttribute("fill","none");p.setAttribute("stroke","currentColor");p.setAttribute("stroke-width","2")}s.append(p);return s};
 const nav=(items,cur,go)=>$("div",{cls:"nav"},items.map(([k,l,i])=>$("button",{cls:k===cur?"on":"",on:{click:()=>go(k)}},ic(i),l)));
 const toast=t=>{const w=$("div",{cls:"warn",textContent:t});w.style.cssText="position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:9;max-width:90%";document.body.append(w);setTimeout(()=>w.remove(),2600)};
+let wl=null;async function wake(){try{if(navigator.wakeLock&&!wl){wl=await navigator.wakeLock.request("screen");wl.addEventListener("release",()=>{wl=null})}}catch{}}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&code){wake();if(db)db.revive()}});
 function stop(){unsubs.forEach(f=>{try{f()}catch{}});unsubs=[];clearInterval(timer);timer=null}
 function gps(){
   if(watchId!=null||sim)return;
@@ -142,7 +197,7 @@ function setPos(lat,lng){
 let tab="play",view="home";
 const TABS=[["play","Play","map"],["ranks","Ranks","ranks"],["pass","Pass","pass"],["you","You","you"]];
 function main(){
-  stop();code=null;game=null;shown="";
+  stop();if(db)db.reset();if(wl){wl.release().catch(()=>{});wl=null}code=null;game=null;shown="";
   document.body.className=tab==="play"?"red":"";
   const f={play:homeV,ranks:ranksV,pass:passV,you:youV}[tab];
   app.replaceChildren(f(),nav(TABS,tab,k=>{tab=k;view="home";main()}));
@@ -154,7 +209,7 @@ function homeV(){
   return $("div",{},$("div",{cls:"hd",style:"font-size:24px;letter-spacing:-1px"},"SCRAM"),
     $("h1",{style:"font-size:84px;margin:14px 0 22px"},"Hi,",$("br"),myName+"."),
     $("p",{cls:"sub",style:"font-size:24px;font-weight:800;line-height:1.2"},"Host a game or grab a code from a friend."),
-    db?"":$("div",{cls:"warn"},"Multiplayer isn't set up yet. Add your Firebase URL (see README)."),
+    db?"":$("div",{cls:"warn"},"Multiplayer couldn't load. Check your internet connection and reload."),
     l?$("div",{cls:"chip"},$("b",{},"LAST ROUND"),l):"",
     $("div",{cls:"season"},$("small",{},"SEASON 2"),$("div",{cls:"hd"},"Whiteout."),$("small",{},"Ends in "+seasonLeft())),
     $("button",{cls:"btn w",textContent:"Host a game",on:{click:host}}),
@@ -187,7 +242,7 @@ function ranksV(){
   const wrap=$("div",{});
   const draw=()=>{
     const me={id:myId,name:"@"+(myName||"you").toLowerCase(),pts:st.pts};
-    const rows=board.slice().sort((a,b)=>b.pts-a.pts);
+    const rows=board.slice();if(st.lb&&!rows.find(r=>r.id===myId))rows.push(me);rows.sort((a,b)=>b.pts-a.pts);
     const p=seasonParts();
     wrap.replaceChildren($("div",{cls:"row"},$("h1",{style:"font-size:40px"},"Climb the boards."),$("span",{cls:"pill"},"ⓘ")),
       $("div",{cls:"lbl",style:"margin:20px 0 10px"},"December season ends in"),
@@ -219,12 +274,12 @@ function joinV(){
   paint();inp.focus();
 }
 async function host(){
-  if(!db)return toast("Multiplayer isn't set up yet. See README.");
+  if(!db)return toast("Multiplayer couldn't load. Reload the page.");
   code=Array.from({length:6},()=>CH[Math.floor(Math.random()*CH.length)]).join("");
   try{await gref().set({hostId:myId,status:"lobby",preset:"Standard",roundMin:30,headMin:3,pingMin:2,r0:400,hunters:[],created:Date.now()});await enter(code)}catch(e){toast("Couldn't create: "+(e.message||e.code))}
 }
 async function enter(k){
-  code=k;gps();trk=[];dist=0;top=0;lastK=-1;sysK=-1;savedEnd=false;
+  code=k;wake();gps();trk=[];dist=0;top=0;lastK=-1;sysK=-1;savedEnd=false;
   const ex=await pref(myId).get(),b={name:myName,tagged:false,t:Date.now()};if(pos){b.lat=pos.lat;b.lng=pos.lng}
   if(ex.exists)await pref(myId).update({name:myName});else await pref(myId).set(b);
   unsubs.push(gref().onSnapshot(s=>{if(!s.exists)return;game=s.data();route()}));
