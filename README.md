@@ -5,10 +5,10 @@ Live GPS hide and seek for phones.
 ## Multiplayer
 `index.html` is set to use your Firebase Realtime Database:
 
-    const FIREBASE_DB_URL="https://scram-d0287-default-rtdb.firebaseio.com";
+    const FIREBASE_DB_URL="https://scram-d0287-default-rtdb.europe-west1.firebasedatabase.app";
 
 - Make sure the **Rules** tab in Firebase says (then **Publish**): see `database.rules.json`.
-- If your database is in another region, the exact URL is shown on the **Data** tab. It may end in `firebasedatabase.app`. Copy it into the line above.
+- Your database is in the Europe region, so its address ends in `firebasedatabase.app` (already set above).
 - Leave the URL empty ("") to use phone-to-phone mode instead (no database needed).
 
 ## Put it on GitHub Pages
